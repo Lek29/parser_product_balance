@@ -531,7 +531,7 @@ def test_run_parse_pipeline_does_not_push_group_limit_dump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Полный парс не шлёт сводку лимитов групп: её открывают кнопкой.
+    Полный парс не шлёт сводку лимитов групп.
     """
     items = [
         {"top_category": "Альфа", "name": "s1", "quantity": 1},
