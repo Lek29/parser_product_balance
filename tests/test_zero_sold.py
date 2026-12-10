@@ -106,6 +106,31 @@ def test_find_zero_sold_empty_prev() -> None:
     assert find_zero_sold([], [_item("G", "B", "N", 0)]) == []
 
 
+def test_write_this_week_zero_sold_leaves_monday_state(monkeypatch, tmp_path: Path) -> None:
+    """Кнопка пишет файл и не создаёт снимок этой недели и state рассылки."""
+    import config
+    from services.calendar_week import previous_week_monday, today_moscow, week_monday
+    from services.zero_sold import _save_week_snapshot, write_this_week_zero_sold_xlsx
+
+    snaps = tmp_path / "snaps"
+    monkeypatch.setattr(config, "WEEKLY_SNAPSHOTS_DIR", str(snaps))
+    monkeypatch.setattr(config, "ZERO_SOLD_STATE_JSON_PATH", str(tmp_path / "state.json"))
+    week_from = previous_week_monday(today_moscow()).isoformat()
+    _save_week_snapshot(week_from, [_item("G", "B", "N", 4)])
+
+    out = tmp_path / "out.xlsx"
+    assert write_this_week_zero_sold_xlsx([_item("G", "B", "N", 0)], str(out)) == 1
+    assert out.is_file()
+    assert not (tmp_path / "state.json").exists()
+    this_week = week_monday(today_moscow()).isoformat()
+    assert not (snaps / f"{this_week}.json").exists()
+    assert write_this_week_zero_sold_xlsx([_item("G", "B", "N", 0)], str(out)) == 1
+
+    empty = tmp_path / "empty"
+    monkeypatch.setattr(config, "WEEKLY_SNAPSHOTS_DIR", str(empty))
+    assert write_this_week_zero_sold_xlsx([_item("G", "B", "N", 0)], str(out)) is None
+
+
 def test_write_xlsx(tmp_path: Path) -> None:
     """Файл создаётся с ожидаемыми заголовками и строкой."""
     hits = [

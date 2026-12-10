@@ -492,6 +492,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "«Выставить лимит» — группа, бренд, модель, затем `10`, `5`, `3` или своё число.\n"
         "«Список надзора» — сменить порог или снять товар. "
         "Товара, которого уже нет в файле, в этих списках нет.\n"
+        "«Ушли в 0» — Excel товаров, которые с прошлой недели стали 0 или пропали из файла.\n"
         "Когда остатки обновляются с почты по расписанию, бот пишет:\n"
         "• остаток сравнялся с порогом;\n"
         "• остаток стал меньше порога — один раз, пока товар снова не пополнят;\n"
@@ -1944,6 +1945,68 @@ async def _red_bin_export(query, context: ContextTypes.DEFAULT_TYPE, kind: str) 
             os.remove(path)
 
 
+async def _send_this_week_zero_sold(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Шлёт в этот чат xlsx товаров, ушедших в 0 с прошлой недели.
+
+    Понедельничный снимок и флаг рассылки не меняет.
+
+    :param query: Callback «Ушли в 0».
+    :type query: telegram.CallbackQuery
+    :param context: Контекст хэндлера.
+    :type context: ContextTypes.DEFAULT_TYPE
+    :returns: None
+    """
+    import tempfile
+
+    from services.calendar_week import today_moscow
+    from services.zero_sold import write_this_week_zero_sold_xlsx
+
+    try:
+        items = _red_bin_catalog()
+    except Exception:
+        logger.error("Ушли в 0: таблица не прочитана.", exc_info=True)
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text="Не удалось прочитать таблицу. Попробуйте ещё раз.",
+        )
+        return
+
+    fd, path = tempfile.mkstemp(suffix=".xlsx")
+    os.close(fd)
+    try:
+        count = write_this_week_zero_sold_xlsx(items, path)
+        if count is None:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text="Нет снимка прошлой недели — файл ещё не из чего собрать.",
+            )
+            return
+        if count == 0:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text="С прошлой недели в ноль никто не ушёл.",
+            )
+            return
+        filename = f"ушли_в_ноль_{today_moscow().isoformat()}.xlsx"
+        with open(path, "rb") as handle:
+            await context.bot.send_document(
+                chat_id=query.message.chat_id,
+                document=handle,
+                filename=filename,
+                caption=f"Ушли в 0 с прошлой недели: {count} поз.",
+            )
+    except Exception:
+        logger.error("Ушли в 0: не удалось отправить xlsx.", exc_info=True)
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text="Не удалось собрать файл. Попробуйте ещё раз.",
+        )
+    finally:
+        if os.path.isfile(path):
+            os.remove(path)
+
+
 async def cb_red_bin(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -1970,6 +2033,10 @@ async def cb_red_bin(
         return
     parsed = parse_red_bin_callback(query.data or "")
     if not parsed:
+        return
+
+    if parsed[0] == "zero_file":
+        await _send_this_week_zero_sold(query, context)
         return
 
     if parsed[0] == "catalog":

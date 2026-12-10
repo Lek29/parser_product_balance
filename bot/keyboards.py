@@ -203,6 +203,8 @@ def parse_red_bin_callback(
         return ("catalog",)
     if data == "rb:watch":
         return ("watch",)
+    if data == "rb:zero":
+        return ("zero_file",)
     if data == "rb:out:chat":
         return ("export", "chat")
     if data == "rb:out:file":
@@ -544,6 +546,7 @@ def red_bin_home_keyboard() -> InlineKeyboardMarkup:
         [
             [InlineKeyboardButton("Выставить лимит", callback_data="rb:add")],
             [InlineKeyboardButton("Список надзора", callback_data="rb:watch")],
+            [InlineKeyboardButton("Ушли в 0", callback_data="rb:zero")],
         ]
     )
 

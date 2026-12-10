@@ -233,6 +233,35 @@ def _write_xlsx(hits: list[ZeroSoldHit], path: str) -> None:
     wb.save(path)
 
 
+def write_this_week_zero_sold_xlsx(all_items: list[dict], path: str) -> Optional[int]:
+    """
+    Пишет xlsx «ушли в 0» за текущую неделю: снимок прошлого понедельника против ``all_items``.
+
+    Снимок этой недели и ``zero_sold_state.json`` не меняет, поэтому понедельничная
+    рассылка остаётся как была.
+
+    :param all_items: Текущий ``parse_stock``.
+    :type all_items: list[dict]
+    :param path: Куда сохранить файл.
+    :type path: str
+    :returns: Число строк или ``None``, если снимка прошлой недели нет.
+    :rtype: Optional[int]
+    :side effects: Создаёт xlsx по ``path``, только если есть хотя бы одна позиция.
+    """
+    week_from = previous_week_monday(today_moscow()).isoformat()
+    prev = _load_week_snapshot(week_from)
+    if prev is None:
+        return None
+    positions = prev.get("positions") or []
+    if not isinstance(positions, list):
+        positions = []
+    hits = find_zero_sold(positions, all_items)
+    if not hits:
+        return 0
+    _write_xlsx(hits, path)
+    return len(hits)
+
+
 def run_zero_sold_check_after_parse(all_items: list[dict]) -> None:
     """
     Хук после полного парса: снимок → diff → xlsx в ``STOCK_LIMIT_ALERT_CHAT_ID``.
