@@ -199,6 +199,10 @@ def parse_red_bin_callback(
     data = callback_data.strip()
     if data == "rb:up":
         return ("up",)
+    if data == "rb:add":
+        return ("catalog",)
+    if data == "rb:watch":
+        return ("watch",)
     if data == "rb:out:chat":
         return ("export", "chat")
     if data == "rb:out:file":
@@ -527,6 +531,21 @@ def red_bin_browse_keyboard(
     if nav:
         rows.append(nav)
     return InlineKeyboardMarkup(rows)
+
+
+def red_bin_home_keyboard() -> InlineKeyboardMarkup:
+    """
+    Две кнопки под текстовым списком Red Bin: каталог и правка надзора.
+
+    :returns: Inline-клавиатура.
+    :rtype: InlineKeyboardMarkup
+    """
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("Выставить лимит", callback_data="rb:add")],
+            [InlineKeyboardButton("Список надзора", callback_data="rb:watch")],
+        ]
+    )
 
 
 def red_bin_watch_keyboard(rows: list[dict], page: int) -> InlineKeyboardMarkup:

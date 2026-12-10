@@ -61,6 +61,7 @@ from bot.keyboards import (
     parse_red_bin_callback,
     partial_threshold_inline_keyboard,
     red_bin_browse_keyboard,
+    red_bin_home_keyboard,
     red_bin_limit_keyboard,
     red_bin_reply_keyboard,
     red_bin_watch_keyboard,
@@ -487,10 +488,10 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Чтобы сразу получить файл — кнопка «Частичная фильтрация».\n\n"
         "🔴 *Red Bin*\n"
         "Порог на один товар, не на всю группу. "
-        "Кнопками: группа, затем бренд, затем модель, потом `10`, `5`, `3` или своё число от 1. "
-        "«Назад» — на шаг выше. «Снять» убирает порог с этого товара.\n"
-        "«Список» — товары, которые уже под наблюдением. Нажмите товар, чтобы сменить порог или снять его. "
-        "Так же снимается товар, которого уже нет в файле. «Скачать файл» — Excel этого списка.\n"
+        "Кнопка показывает текстом, что уже под надзором: лимит и сколько сейчас.\n"
+        "«Выставить лимит» — группа, бренд, модель, затем `10`, `5`, `3` или своё число.\n"
+        "«Список надзора» — сменить порог или снять товар. "
+        "Товара, которого уже нет в файле, в этих списках нет.\n"
         "Когда остатки обновляются с почты по расписанию, бот пишет:\n"
         "• остаток сравнялся с порогом;\n"
         "• остаток стал меньше порога — один раз, пока товар снова не пополнят;\n"
@@ -1471,6 +1472,18 @@ def _red_bin_catalog() -> list[dict]:
     return parse_stock()
 
 
+def _red_bin_visible_rows() -> list[dict]:
+    """
+    Строки надзора, которые ещё есть в текущем файле.
+
+    Пропавшая строка остаётся в реестре для алертов, на экран не попадает.
+
+    :returns: Строки с числовым остатком.
+    :rtype: list[dict]
+    """
+    return [row for row in _red_bin_report_rows() if row.get("qty") is not None]
+
+
 def _red_bin_report_rows() -> list[dict]:
     """
     Все позиции Red Bin с лимитом и остатком из текущего файла.
@@ -1663,36 +1676,70 @@ async def _edit_red_bin_level(query, text: str, markup: object) -> None:
     )
 
 
+async def _red_bin_show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """
+    Текст надзора и две кнопки. Группы здесь не показываем.
+
+    :param query: Callback кнопки «Red Bin».
+    :type query: telegram.CallbackQuery
+    :param context: Контекст хэндлера.
+    :type context: ContextTypes.DEFAULT_TYPE
+    :returns: None
+    """
+    from services.red_bin import format_red_bin_report_html
+
+    messages = format_red_bin_report_html(_red_bin_visible_rows())
+    if not messages:
+        messages = ["Под надзором нет товаров из текущего файла."]
+    home = red_bin_home_keyboard()
+    if len(messages) == 1:
+        await _edit_callback_message_safe(
+            query,
+            messages[0],
+            parse_mode=ParseMode.HTML,
+            reply_markup=home,
+        )
+    else:
+        await _edit_callback_message_safe(query, messages[0], parse_mode=ParseMode.HTML)
+        for extra in messages[1:-1]:
+            await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text=extra,
+                parse_mode=ParseMode.HTML,
+            )
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text=messages[-1],
+            parse_mode=ParseMode.HTML,
+            reply_markup=home,
+        )
+    await context.bot.send_message(
+        chat_id=query.message.chat_id,
+        text="«В меню» — выход.",
+        reply_markup=red_bin_reply_keyboard(),
+    )
+
+
 async def cb_red_bin_start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     """
-    Вход в Red Bin: сразу кнопки групп, дальше бренд и товар.
+    Вход в Red Bin: текст надзора и две кнопки, без списка групп.
 
     :param update: Callback кнопки «Red Bin».
     :type update: Update
     :param context: Контекст хэндлера.
     :type context: ContextTypes.DEFAULT_TYPE
     :returns: None
-    :side effects: :func:`init_red_bin_session`, каталог в ``user_data``, сообщения в чат.
+    :side effects: :func:`init_red_bin_session`, сообщения в чат.
     """
-    from services.red_bin import browse_tree
-
     query = update.callback_query
     if not await _answer_callback_query_safe(query):
         await _notify_telegram_network_unreachable(context, query)
         return
     if not _check_auth(query.message.chat_id):
         await _edit_callback_message_safe(query, _NOT_AUTH_TEXT)
-        return
-    if get_filter_mode(context) == FilterMode.RED_BIN:
-        await _edit_callback_message_safe(
-            query,
-            "🔴 *Red Bin* уже открыт.\n\nЖмите кнопки в чате или «В меню».",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=main_keyboard(),
-        )
         return
     if not os.path.isfile(config.CURRENT_XLSX_PATH):
         await _edit_callback_message_safe(
@@ -1701,47 +1748,8 @@ async def cb_red_bin_start(
             reply_markup=main_keyboard(),
         )
         return
-    try:
-        tree = browse_tree(_red_bin_catalog())
-    except Exception:
-        logger.error("Red Bin: каталог не прочитан.", exc_info=True)
-        await _edit_callback_message_safe(
-            query,
-            "❌ Не удалось прочитать таблицу остатков.\n\nПопробуйте позже.",
-            reply_markup=main_keyboard(),
-        )
-        return
-    if not tree:
-        await _edit_callback_message_safe(
-            query,
-            "📭 В файле нет товарных позиций.\n\nАктуализируйте остатки.",
-            reply_markup=main_keyboard(),
-        )
-        return
     init_red_bin_session(context)
-    set_red_bin_tree(context, tree)
-    text, markup = _red_bin_groups_view(context, 0)
-    await _edit_callback_message_safe(
-        query,
-        "🔴 *Red Bin*\n\n"
-        "Лимит на *одну модель*. Кнопками: группа → бренд → модель, "
-        "затем `10` / `5` / `3` или свой.\n"
-        "*«Список»* — уже поставленные пороги: сменить или снять, "
-        "даже если товара нет в файле. *«В меню»* — внизу.",
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=main_keyboard(),
-    )
-    await context.bot.send_message(
-        chat_id=query.message.chat_id,
-        text=text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=markup,
-    )
-    await context.bot.send_message(
-        chat_id=query.message.chat_id,
-        text="«Список» — надзор. «В меню» — выход.",
-        reply_markup=red_bin_reply_keyboard(),
-    )
+    await _red_bin_show_home(query, context)
 
 
 def _red_bin_limit_text(match: dict) -> str:
@@ -1841,7 +1849,7 @@ def _red_bin_watch_view(
     :rtype: tuple[str, object] | None
     :side effects: Шаг ``WATCH``, номер страницы в сессии.
     """
-    rows = _red_bin_report_rows()
+    rows = _red_bin_visible_rows()
     set_red_bin_step(context, RedBinStep.WATCH)
     clear_red_bin_watch_id(context)
     if not rows:
@@ -1898,9 +1906,12 @@ async def _red_bin_export(query, context: ContextTypes.DEFAULT_TYPE, kind: str) 
 
     from services.red_bin import format_red_bin_report_html, write_red_bin_xlsx
 
-    rows = _red_bin_report_rows()
+    rows = _red_bin_visible_rows()
     if not rows:
-        await query.edit_message_text("Red Bin пуст.")
+        await query.edit_message_text(
+            "В файле нет товаров из надзора.",
+            reply_markup=red_bin_home_keyboard(),
+        )
         return
     if kind == "chat":
         messages = format_red_bin_report_html(rows)
@@ -1961,10 +1972,41 @@ async def cb_red_bin(
     if not parsed:
         return
 
+    if parsed[0] == "catalog":
+        try:
+            from services.red_bin import browse_tree
+
+            tree = browse_tree(_red_bin_catalog())
+        except Exception:
+            logger.error("Red Bin: каталог не прочитан.", exc_info=True)
+            await query.edit_message_text("Не удалось прочитать таблицу. Попробуйте ещё раз.")
+            return
+        if not tree:
+            await query.edit_message_text("В файле нет товарных позиций.")
+            return
+        set_red_bin_tree(context, tree)
+        view = _red_bin_groups_view(context, 0)
+        await _edit_red_bin_level(query, view[0], view[1])
+        return
+
+    if parsed[0] == "watch":
+        view = _red_bin_watch_view(context, 0)
+        if view is None:
+            await query.edit_message_text(
+                "В файле нет товаров из надзора.",
+                reply_markup=red_bin_home_keyboard(),
+            )
+            return
+        await _edit_red_bin_level(query, view[0], view[1])
+        return
+
     if parsed[0] == "watch_page":
         view = _red_bin_watch_view(context, int(parsed[1]))
         if view is None:
-            await query.edit_message_text("Red Bin пуст.")
+            await query.edit_message_text(
+                "В файле нет товаров из надзора.",
+                reply_markup=red_bin_home_keyboard(),
+            )
             return
         await _edit_red_bin_level(query, view[0], view[1])
         return
@@ -1987,7 +2029,10 @@ async def cb_red_bin(
             clear_red_bin(item_id)
             view = _red_bin_watch_view(context, get_red_bin_watch_page(context))
             if view is None:
-                await query.edit_message_text("Снято. Red Bin пуст.")
+                await query.edit_message_text(
+                    "Снято. В файле больше нет товаров из надзора.",
+                    reply_markup=red_bin_home_keyboard(),
+                )
                 return
             await _edit_red_bin_level(query, "Снято.\n\n" + view[0], view[1])
             return
@@ -2248,7 +2293,7 @@ async def handle_red_bin_messages(
     if text == list_n:
         view = _red_bin_watch_view(context, 0)
         if view is None:
-            await msg.reply_text("Red Bin пуст. Добавьте товар: группа → бренд → модель.")
+            await msg.reply_text("В файле нет товаров из надзора. Лимит ставится кнопкой «Выставить лимит».")
         else:
             await msg.reply_text(view[0], parse_mode=ParseMode.HTML, reply_markup=view[1])
         raise ApplicationHandlerStop
