@@ -205,6 +205,8 @@ def parse_red_bin_callback(
         return ("watch",)
     if data == "rb:zero":
         return ("zero_file",)
+    if data == "rb:home":
+        return ("home",)
     if data == "rb:out:chat":
         return ("export", "chat")
     if data == "rb:out:file":
@@ -535,6 +537,18 @@ def red_bin_browse_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
+def red_bin_back_keyboard() -> InlineKeyboardMarkup:
+    """
+    Одна кнопка: вернуться к тексту Red Bin и трём действиям.
+
+    :returns: Inline-клавиатура.
+    :rtype: InlineKeyboardMarkup
+    """
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("↩️ Назад", callback_data="rb:home")]]
+    )
+
+
 def red_bin_home_keyboard() -> InlineKeyboardMarkup:
     """
     Две кнопки под текстовым списком Red Bin: каталог и правка надзора.
@@ -585,6 +599,7 @@ def red_bin_watch_keyboard(rows: list[dict], page: int) -> InlineKeyboardMarkup:
     if nav:
         buttons.append(nav)
     buttons.append([InlineKeyboardButton("Скачать файл", callback_data="rb:out:file")])
+    buttons.append([InlineKeyboardButton("↩️ Назад", callback_data="rb:home")])
     return InlineKeyboardMarkup(buttons)
 
 

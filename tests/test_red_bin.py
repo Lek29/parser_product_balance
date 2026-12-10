@@ -78,6 +78,7 @@ def test_browse_tree_and_callbacks() -> None:
     assert parse_red_bin_callback("rb:add") == ("catalog",)
     assert parse_red_bin_callback("rb:watch") == ("watch",)
     assert parse_red_bin_callback("rb:zero") == ("zero_file",)
+    assert parse_red_bin_callback("rb:home") == ("home",)
     assert parse_red_bin_callback("rb:4") == ("pick", 4)
     assert parse_red_bin_callback("rb:4:5") == ("limit", 4, 5)
     assert parse_red_bin_callback("rb:w:1") == ("watch_page", 1)

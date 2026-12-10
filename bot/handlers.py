@@ -60,6 +60,7 @@ from bot.keyboards import (
     parse_partial_threshold_callback,
     parse_red_bin_callback,
     partial_threshold_inline_keyboard,
+    red_bin_back_keyboard,
     red_bin_browse_keyboard,
     red_bin_home_keyboard,
     red_bin_limit_keyboard,
@@ -493,6 +494,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "«Список надзора» — сменить порог или снять товар. "
         "Товара, которого уже нет в файле, в этих списках нет.\n"
         "«Ушли в 0» — Excel товаров, которые с прошлой недели стали 0 или пропали из файла.\n"
+        "«Назад» на этих экранах возвращает к тексту и трём кнопкам.\n"
         "Когда остатки обновляются с почты по расписанию, бот пишет:\n"
         "• остаток сравнялся с порогом;\n"
         "• остаток стал меньше порога — один раз, пока товар снова не пополнят;\n"
@@ -1539,7 +1541,7 @@ def _red_bin_groups_view(context: ContextTypes.DEFAULT_TYPE, page: int) -> tuple
     set_red_bin_step(context, RedBinStep.GROUPS)
     return (
         _red_bin_page_title("Выберите группу", len(groups), page),
-        red_bin_browse_keyboard("g", groups, page, back=False),
+        red_bin_browse_keyboard("g", groups, page, back=True),
     )
 
 
@@ -1677,30 +1679,33 @@ async def _edit_red_bin_level(query, text: str, markup: object) -> None:
     )
 
 
-async def _red_bin_show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _red_bin_show_home(
+    query,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    reply_keyboard: bool = True,
+) -> None:
     """
-    Текст надзора и две кнопки. Группы здесь не показываем.
+    Текст надзора и три кнопки. Группы здесь не показываем.
 
-    :param query: Callback кнопки «Red Bin».
+    :param query: Callback, чьё сообщение заменить этим экраном.
     :type query: telegram.CallbackQuery
     :param context: Контекст хэндлера.
     :type context: ContextTypes.DEFAULT_TYPE
+    :param reply_keyboard: Слать «В меню» отдельным сообщением. На «Назад» не нужно.
+    :type reply_keyboard: bool
     :returns: None
     """
     from services.red_bin import format_red_bin_report_html
 
+    clear_red_bin_watch_id(context)
+    clear_red_bin_pending_index(context)
+    set_red_bin_step(context, RedBinStep.GROUPS)
     messages = format_red_bin_report_html(_red_bin_visible_rows())
     if not messages:
         messages = ["Под надзором нет товаров из текущего файла."]
     home = red_bin_home_keyboard()
-    if len(messages) == 1:
-        await _edit_callback_message_safe(
-            query,
-            messages[0],
-            parse_mode=ParseMode.HTML,
-            reply_markup=home,
-        )
-    else:
+    if reply_keyboard and len(messages) > 1:
         await _edit_callback_message_safe(query, messages[0], parse_mode=ParseMode.HTML)
         for extra in messages[1:-1]:
             await context.bot.send_message(
@@ -1714,11 +1719,19 @@ async def _red_bin_show_home(query, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode=ParseMode.HTML,
             reply_markup=home,
         )
-    await context.bot.send_message(
-        chat_id=query.message.chat_id,
-        text="«В меню» — выход.",
-        reply_markup=red_bin_reply_keyboard(),
-    )
+    else:
+        await _edit_callback_message_safe(
+            query,
+            messages[0],
+            parse_mode=ParseMode.HTML,
+            reply_markup=home,
+        )
+    if reply_keyboard:
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text="«В меню» — выход.",
+            reply_markup=red_bin_reply_keyboard(),
+        )
 
 
 async def cb_red_bin_start(
@@ -1976,16 +1989,19 @@ async def _send_this_week_zero_sold(query, context: ContextTypes.DEFAULT_TYPE) -
     os.close(fd)
     try:
         count = write_this_week_zero_sold_xlsx(items, path)
+        back = red_bin_back_keyboard()
         if count is None:
             await context.bot.send_message(
                 chat_id=query.message.chat_id,
                 text="Нет снимка прошлой недели — файл ещё не из чего собрать.",
+                reply_markup=back,
             )
             return
         if count == 0:
             await context.bot.send_message(
                 chat_id=query.message.chat_id,
                 text="С прошлой недели в ноль никто не ушёл.",
+                reply_markup=back,
             )
             return
         filename = f"ушли_в_ноль_{today_moscow().isoformat()}.xlsx"
@@ -1996,11 +2012,17 @@ async def _send_this_week_zero_sold(query, context: ContextTypes.DEFAULT_TYPE) -
                 filename=filename,
                 caption=f"Ушли в 0 с прошлой недели: {count} поз.",
             )
+        await context.bot.send_message(
+            chat_id=query.message.chat_id,
+            text="Файл выше.",
+            reply_markup=back,
+        )
     except Exception:
         logger.error("Ушли в 0: не удалось отправить xlsx.", exc_info=True)
         await context.bot.send_message(
             chat_id=query.message.chat_id,
             text="Не удалось собрать файл. Попробуйте ещё раз.",
+            reply_markup=red_bin_back_keyboard(),
         )
     finally:
         if os.path.isfile(path):
@@ -2033,6 +2055,10 @@ async def cb_red_bin(
         return
     parsed = parse_red_bin_callback(query.data or "")
     if not parsed:
+        return
+
+    if parsed[0] == "home":
+        await _red_bin_show_home(query, context, reply_keyboard=False)
         return
 
     if parsed[0] == "zero_file":
@@ -2243,8 +2269,11 @@ async def cb_red_bin(
             view = _red_bin_lines_view(context, 0)
         elif step == RedBinStep.LINES:
             view = _red_bin_brands_view(context, 0)
-        else:
+        elif step == RedBinStep.BRANDS:
             view = _red_bin_groups_view(context, 0)
+        else:
+            await _red_bin_show_home(query, context, reply_keyboard=False)
+            return
         if view is None:
             await query.edit_message_text("Список устарел. Откройте Red Bin заново.")
             return
