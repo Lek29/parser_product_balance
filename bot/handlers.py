@@ -89,9 +89,9 @@ from bot.partial_filter_state import (
     get_red_bin_matches,
     get_red_bin_pending_index,
     get_red_bin_step,
+    get_red_bin_tree,
     get_red_bin_watch_id,
     get_red_bin_watch_page,
-    get_red_bin_tree,
     get_wizard_step,
     gl_group_index_by_reply_label,
     gl_group_name_by_index,
@@ -112,9 +112,9 @@ from bot.partial_filter_state import (
     set_red_bin_matches,
     set_red_bin_pending_index,
     set_red_bin_step,
+    set_red_bin_tree,
     set_red_bin_watch_id,
     set_red_bin_watch_page,
-    set_red_bin_tree,
     set_wizard_step,
 )
 from storage.data_store import (
