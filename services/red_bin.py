@@ -322,11 +322,11 @@ def red_bin_report_rows(registry: dict[str, dict], stock: dict[str, dict]) -> li
     :type registry: dict[str, dict]
     :param stock: Карта K1 из :func:`index_snapshot`. Ключа нет — остаток ``None``.
     :type stock: dict[str, dict]
-    :returns: Строки по имени: group, brand, name, limit, qty.
+    :returns: Строки по имени: id, group, brand, name, limit, qty.
     :rtype: list[dict]
     """
     rows: list[dict] = []
-    for rec in registry.values():
+    for item_id, rec in registry.items():
         try:
             limit = int(rec["limit"])
         except (TypeError, ValueError, KeyError):
@@ -344,6 +344,7 @@ def red_bin_report_rows(registry: dict[str, dict], stock: dict[str, dict]) -> li
                 qty = None
         rows.append(
             {
+                "id": str(item_id),
                 "group": str(rec.get("group") or ""),
                 "brand": str(rec.get("brand") or ""),
                 "name": str(rec.get("name") or ""),

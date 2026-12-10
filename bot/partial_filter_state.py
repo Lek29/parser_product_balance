@@ -59,6 +59,8 @@ UD_RB_TREE: str = "red_bin_tree"
 UD_RB_GROUP: str = "red_bin_group"
 UD_RB_BRAND: str = "red_bin_brand"
 UD_RB_LINE: str = "red_bin_line"
+UD_RB_WATCH_ID: str = "red_bin_watch_id"
+UD_RB_WATCH_PAGE: str = "red_bin_watch_page"
 
 
 class PartialWizardStep(str, Enum):
@@ -104,6 +106,7 @@ class RedBinStep(str, Enum):
     :cvar PRODUCTS: Показаны модели выбранного бренда (indent 12).
     :cvar LIMIT: Выбран товар, показаны пресеты лимита.
     :cvar AWAITING_LIMIT: Ждём своё число лимита сообщением.
+    :cvar WATCH: Открыт список надзора, не каталог снимка.
     """
 
     IDLE = "idle"
@@ -113,6 +116,7 @@ class RedBinStep(str, Enum):
     LINES = "lines"
     LIMIT = "limit"
     AWAITING_LIMIT = "awaiting_limit"
+    WATCH = "watch"
 
 
 def get_filter_mode(context: Any) -> FilterMode:
@@ -195,6 +199,8 @@ def clear_red_bin_session(context: Any) -> None:
     context.user_data.pop(UD_RB_GROUP, None)
     context.user_data.pop(UD_RB_BRAND, None)
     context.user_data.pop(UD_RB_LINE, None)
+    context.user_data.pop(UD_RB_WATCH_ID, None)
+    context.user_data.pop(UD_RB_WATCH_PAGE, None)
 
 
 def reset_session_to_global(context: Any) -> None:
@@ -374,6 +380,72 @@ def clear_red_bin_pending_index(context: Any) -> None:
     :returns: None
     """
     context.user_data.pop(UD_RB_PENDING_INDEX, None)
+
+
+def get_red_bin_watch_id(context: Any) -> Optional[str]:
+    """
+    Id записи надзора, чья карточка открыта, или ``None``.
+
+    :param context: Контекст python-telegram-bot.
+    :type context: Any
+    :returns: Id или ``None``.
+    :rtype: Optional[str]
+    """
+    raw = context.user_data.get(UD_RB_WATCH_ID)
+    return str(raw) if raw is not None and str(raw) != "" else None
+
+
+def set_red_bin_watch_id(context: Any, item_id: str) -> None:
+    """
+    Запоминает запись надзора, для которой открыта карточка лимита.
+
+    :param context: Контекст python-telegram-bot.
+    :type context: Any
+    :param item_id: Id из реестра Red Bin.
+    :type item_id: str
+    :returns: None
+    """
+    context.user_data[UD_RB_WATCH_ID] = str(item_id)
+
+
+def clear_red_bin_watch_id(context: Any) -> None:
+    """
+    Закрывает карточку записи надзора.
+
+    :param context: Контекст python-telegram-bot.
+    :type context: Any
+    :returns: None
+    """
+    context.user_data.pop(UD_RB_WATCH_ID, None)
+
+
+def get_red_bin_watch_page(context: Any) -> int:
+    """
+    Страница списка надзора, с которой открыли карточку.
+
+    :param context: Контекст python-telegram-bot.
+    :type context: Any
+    :returns: Номер страницы с нуля.
+    :rtype: int
+    """
+    raw = context.user_data.get(UD_RB_WATCH_PAGE)
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+def set_red_bin_watch_page(context: Any, page: int) -> None:
+    """
+    Запоминает страницу списка надзора.
+
+    :param context: Контекст python-telegram-bot.
+    :type context: Any
+    :param page: Номер страницы с нуля.
+    :type page: int
+    :returns: None
+    """
+    context.user_data[UD_RB_WATCH_PAGE] = max(0, int(page))
 
 
 def get_red_bin_tree(context: Any) -> dict:

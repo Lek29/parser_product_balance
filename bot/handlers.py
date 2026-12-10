@@ -61,9 +61,10 @@ from bot.keyboards import (
     parse_red_bin_callback,
     partial_threshold_inline_keyboard,
     red_bin_browse_keyboard,
-    red_bin_export_keyboard,
     red_bin_limit_keyboard,
     red_bin_reply_keyboard,
+    red_bin_watch_keyboard,
+    red_bin_watch_limit_keyboard,
     start_keyboard,
 )
 from bot.partial_filter_state import (
@@ -74,6 +75,7 @@ from bot.partial_filter_state import (
     clear_gl_pending_group_index,
     clear_pending_group_index,
     clear_red_bin_pending_index,
+    clear_red_bin_watch_id,
     get_filter_mode,
     get_gl_groups_order,
     get_gl_pending_group_index,
@@ -87,6 +89,8 @@ from bot.partial_filter_state import (
     get_red_bin_matches,
     get_red_bin_pending_index,
     get_red_bin_step,
+    get_red_bin_watch_id,
+    get_red_bin_watch_page,
     get_red_bin_tree,
     get_wizard_step,
     gl_group_index_by_reply_label,
@@ -108,6 +112,8 @@ from bot.partial_filter_state import (
     set_red_bin_matches,
     set_red_bin_pending_index,
     set_red_bin_step,
+    set_red_bin_watch_id,
+    set_red_bin_watch_page,
     set_red_bin_tree,
     set_wizard_step,
 )
@@ -483,7 +489,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "Порог на один товар, не на всю группу. "
         "Кнопками: группа, затем бренд, затем модель, потом `10`, `5`, `3` или своё число от 1. "
         "«Назад» — на шаг выше. «Снять» убирает порог с этого товара.\n"
-        "«Список» показывает товары, на которые порог уже стоит: сообщением в чат или файлом Excel.\n"
+        "«Список» — товары, которые уже под наблюдением. Нажмите товар, чтобы сменить порог или снять его. "
+        "Так же снимается товар, которого уже нет в файле. «Скачать файл» — Excel этого списка.\n"
         "Когда остатки обновляются с почты по расписанию, бот пишет:\n"
         "• остаток сравнялся с порогом;\n"
         "• остаток стал меньше порога — один раз, пока товар снова не пополнят;\n"
@@ -1719,7 +1726,8 @@ async def cb_red_bin_start(
         "🔴 *Red Bin*\n\n"
         "Лимит на *одну модель*. Кнопками: группа → бренд → модель, "
         "затем `10` / `5` / `3` или свой.\n"
-        "*«Назад»* — на уровень выше. *«Список»* и *«В меню»* — внизу.",
+        "*«Список»* — уже поставленные пороги: сменить или снять, "
+        "даже если товара нет в файле. *«В меню»* — внизу.",
         parse_mode=ParseMode.MARKDOWN,
         reply_markup=main_keyboard(),
     )
@@ -1731,7 +1739,7 @@ async def cb_red_bin_start(
     )
     await context.bot.send_message(
         chat_id=query.message.chat_id,
-        text="«Список» и «В меню» — на клавиатуре внизу.",
+        text="«Список» — надзор. «В меню» — выход.",
         reply_markup=red_bin_reply_keyboard(),
     )
 
@@ -1754,6 +1762,123 @@ def _red_bin_limit_text(match: dict) -> str:
         f"<b>{html_escape(str(match.get('name') or ''))}</b> · "
         f"сейчас <code>{match.get('quantity')}</code>.{extra}\n\nВыберите лимит:"
     )
+
+
+def _red_bin_watch_fields(item_id: str) -> dict | None:
+    """
+    Поля реестра для :func:`storage.data_store.upsert_red_bin`.
+
+    :param item_id: Id записи.
+    :type item_id: str
+    :returns: Словарь с ``last_qty`` или ``None``, если записи нет.
+    :rtype: dict | None
+    """
+    rec = list_red_bin().get(str(item_id))
+    if not isinstance(rec, dict) or not rec.get("key"):
+        return None
+    try:
+        last_qty = int(rec.get("last_qty") or 0)
+    except (TypeError, ValueError):
+        last_qty = 0
+    return {
+        "key": rec["key"],
+        "group": rec.get("group") or "",
+        "brand": rec.get("brand") or "",
+        "name": rec.get("name") or "",
+        "last_qty": last_qty,
+    }
+
+
+def _red_bin_watch_row(item_id: str) -> dict | None:
+    """
+    Одна строка надзора с остатком из снимка.
+
+    :param item_id: Id записи.
+    :type item_id: str
+    :returns: Строка отчёта или ``None``.
+    :rtype: dict | None
+    """
+    for row in _red_bin_report_rows():
+        if str(row.get("id")) == str(item_id):
+            return row
+    return None
+
+
+def _red_bin_watch_card_text(row: dict) -> str:
+    """
+    Карточка записи надзора. Остатка нет — так и написано.
+
+    :param row: Строка :func:`services.red_bin.red_bin_report_rows`.
+    :type row: dict
+    :returns: HTML.
+    :rtype: str
+    """
+    qty = "нет в снимке" if row.get("qty") is None else str(row.get("qty"))
+    place = str(row.get("group") or "")
+    brand = str(row.get("brand") or "")
+    if brand:
+        place = f"{place} / {brand}" if place else brand
+    where = f"\n{html_escape(place)}" if place else ""
+    return (
+        f"<b>{html_escape(str(row.get('name') or ''))}</b>{where}\n"
+        f"лимит <code>{row.get('limit')}</code>, сейчас <code>{html_escape(qty)}</code>\n\n"
+        "Выберите лимит:"
+    )
+
+
+def _red_bin_watch_view(
+    context: ContextTypes.DEFAULT_TYPE,
+    page: int,
+) -> tuple[str, object] | None:
+    """
+    Текст и кнопки списка надзора.
+
+    :param context: Контекст хэндлера.
+    :type context: ContextTypes.DEFAULT_TYPE
+    :param page: Страница с нуля.
+    :type page: int
+    :returns: Пара для сообщения или ``None``, если надзор пуст.
+    :rtype: tuple[str, object] | None
+    :side effects: Шаг ``WATCH``, номер страницы в сессии.
+    """
+    rows = _red_bin_report_rows()
+    set_red_bin_step(context, RedBinStep.WATCH)
+    clear_red_bin_watch_id(context)
+    if not rows:
+        return None
+    size = RED_BIN_PAGE_SIZE
+    pages = max(1, (len(rows) + size - 1) // size)
+    page = min(max(page, 0), pages - 1)
+    set_red_bin_watch_page(context, page)
+    title = _red_bin_page_title(f"Надзор · {len(rows)}", len(rows), page)
+    return (
+        f"{title}\nНажмите товар, чтобы сменить лимит или снять.",
+        red_bin_watch_keyboard(rows, page),
+    )
+
+
+def _red_bin_watch_card(
+    context: ContextTypes.DEFAULT_TYPE,
+    item_id: str,
+) -> tuple[str, object] | None:
+    """
+    Карточка одной записи надзора.
+
+    :param context: Контекст хэндлера.
+    :type context: ContextTypes.DEFAULT_TYPE
+    :param item_id: Id записи.
+    :type item_id: str
+    :returns: Пара для сообщения или ``None``.
+    :rtype: tuple[str, object] | None
+    :side effects: Шаг ``WATCH`` и id карточки в сессии.
+    """
+    row = _red_bin_watch_row(item_id)
+    if row is None:
+        return None
+    set_red_bin_step(context, RedBinStep.WATCH)
+    set_red_bin_watch_id(context, str(item_id))
+    clear_red_bin_pending_index(context)
+    return _red_bin_watch_card_text(row), red_bin_watch_limit_keyboard(str(item_id))
 
 
 async def _red_bin_export(query, context: ContextTypes.DEFAULT_TYPE, kind: str) -> None:
@@ -1836,10 +1961,57 @@ async def cb_red_bin(
     if not parsed:
         return
 
-    if parsed[0] == "clear_id":
-        clear_red_bin(parsed[1])
-        left = len(list_red_bin())
-        await query.edit_message_text(f"Снято. В Red Bin осталось {left}.")
+    if parsed[0] == "watch_page":
+        view = _red_bin_watch_view(context, int(parsed[1]))
+        if view is None:
+            await query.edit_message_text("Red Bin пуст.")
+            return
+        await _edit_red_bin_level(query, view[0], view[1])
+        return
+
+    if parsed[0] == "watch_open":
+        view = _red_bin_watch_card(context, parsed[1])
+        if view is None:
+            await query.edit_message_text("Этой позиции уже нет в надзоре.")
+            return
+        await _edit_red_bin_level(query, view[0], view[1])
+        return
+
+    if parsed[0] == "watch_limit":
+        item_id, value = parsed[1], parsed[2]
+        if _red_bin_watch_row(item_id) is None:
+            clear_red_bin_watch_id(context)
+            await query.edit_message_text("Этой позиции уже нет в надзоре.")
+            return
+        if value == "clear":
+            clear_red_bin(item_id)
+            view = _red_bin_watch_view(context, get_red_bin_watch_page(context))
+            if view is None:
+                await query.edit_message_text("Снято. Red Bin пуст.")
+                return
+            await _edit_red_bin_level(query, "Снято.\n\n" + view[0], view[1])
+            return
+        if value == "custom":
+            set_red_bin_watch_id(context, item_id)
+            set_red_bin_step(context, RedBinStep.AWAITING_LIMIT)
+            await query.edit_message_text(
+                f"✏️ <b>{html_escape(str(_red_bin_watch_row(item_id).get('name') or ''))}</b>\n\n"
+                "Введите целое число ≥ 1 — сколько штук держать в корзине.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=red_bin_watch_limit_keyboard(item_id),
+            )
+            return
+        if isinstance(value, int):
+            fields = _red_bin_watch_fields(item_id)
+            if fields is None:
+                await query.edit_message_text("Этой позиции уже нет в надзоре.")
+                return
+            upsert_red_bin(fields, value)
+            view = _red_bin_watch_card(context, item_id)
+            if view is None:
+                await query.edit_message_text("Этой позиции уже нет в надзоре.")
+                return
+            await _edit_red_bin_level(query, f"✅ Лимит <code>{value}</code>.\n\n" + view[0], view[1])
         return
 
     if parsed[0] == "export":
@@ -1847,6 +2019,7 @@ async def cb_red_bin(
         return
 
     if parsed[0] == "page":
+        clear_red_bin_watch_id(context)
         level, page = parsed[1], int(parsed[2])
         view = {
             "g": _red_bin_groups_view,
@@ -1861,6 +2034,7 @@ async def cb_red_bin(
         return
 
     if parsed[0] == "group":
+        clear_red_bin_watch_id(context)
         groups = list(get_red_bin_tree(context))
         idx = int(parsed[1])
         if idx < 0 or idx >= len(groups):
@@ -1875,6 +2049,7 @@ async def cb_red_bin(
         return
 
     if parsed[0] == "brand":
+        clear_red_bin_watch_id(context)
         group = get_red_bin_group(context)
         brands = list(get_red_bin_tree(context).get(group or "", {}))
         idx = int(parsed[1])
@@ -1890,6 +2065,7 @@ async def cb_red_bin(
         return
 
     if parsed[0] == "line":
+        clear_red_bin_watch_id(context)
         lines = _red_bin_lines(context) or {}
         names = list(lines)
         idx = int(parsed[1])
@@ -1917,6 +2093,21 @@ async def cb_red_bin(
         return
 
     if parsed[0] == "up":
+        watch_id = get_red_bin_watch_id(context)
+        if watch_id:
+            if get_red_bin_step(context) == RedBinStep.AWAITING_LIMIT:
+                view = _red_bin_watch_card(context, watch_id)
+                if view is None:
+                    await query.edit_message_text("Этой позиции уже нет в надзоре.")
+                    return
+                await _edit_red_bin_level(query, view[0], view[1])
+                return
+            view = _red_bin_watch_view(context, get_red_bin_watch_page(context))
+            if view is None:
+                await query.edit_message_text("Red Bin пуст.")
+                return
+            await _edit_red_bin_level(query, view[0], view[1])
+            return
         step = get_red_bin_step(context)
         if step == RedBinStep.AWAITING_LIMIT:
             index = get_red_bin_pending_index(context)
@@ -1948,6 +2139,7 @@ async def cb_red_bin(
         await _edit_red_bin_level(query, view[0], view[1])
         return
 
+    clear_red_bin_watch_id(context)
     index = int(parsed[1])
     match = _red_bin_match_at(context, index)
     if match is None:
@@ -2041,17 +2233,37 @@ async def handle_red_bin_messages(
         raise ApplicationHandlerStop
 
     if text == list_n:
-        rows = _red_bin_report_rows()
-        if not rows:
-            await msg.reply_text("Red Bin пуст.")
-            raise ApplicationHandlerStop
-        await msg.reply_text(
-            f"Позиций с лимитом: {len(rows)}. Куда вывести?",
-            reply_markup=red_bin_export_keyboard(),
-        )
+        view = _red_bin_watch_view(context, 0)
+        if view is None:
+            await msg.reply_text("Red Bin пуст. Добавьте товар: группа → бренд → модель.")
+        else:
+            await msg.reply_text(view[0], parse_mode=ParseMode.HTML, reply_markup=view[1])
         raise ApplicationHandlerStop
 
     if get_red_bin_step(context) == RedBinStep.AWAITING_LIMIT:
+        watch_id = get_red_bin_watch_id(context)
+        if watch_id:
+            fields = _red_bin_watch_fields(watch_id)
+            if fields is None:
+                clear_red_bin_watch_id(context)
+                set_red_bin_step(context, RedBinStep.WATCH)
+                await msg.reply_text("Этой позиции уже нет в надзоре.")
+                raise ApplicationHandlerStop
+            try:
+                limit = int(raw_text)
+                if limit < 1:
+                    raise ValueError
+            except ValueError:
+                await msg.reply_text("Введите целое число ≥ 1.")
+                raise ApplicationHandlerStop
+            upsert_red_bin(fields, limit)
+            view = _red_bin_watch_card(context, watch_id)
+            note = f"✅ Лимит <code>{limit}</code>."
+            if view is None:
+                await msg.reply_text(note, parse_mode=ParseMode.HTML)
+            else:
+                await msg.reply_text(note + "\n\n" + view[0], parse_mode=ParseMode.HTML, reply_markup=view[1])
+            raise ApplicationHandlerStop
         index = get_red_bin_pending_index(context)
         match = _red_bin_match_at(context, index) if index is not None else None
         if match is None:

@@ -96,14 +96,17 @@ _GROUP_LIMIT_CB_RE = re.compile(r"^glt:(\d+):(10|5|3|x|c)$")
 
 # Red Bin: группа ``rb:g``, раздел ``rb:b``, бренд ``rb:l``, страница ``*p``,
 # назад ``rb:up``, модель ``rb:<idx>``, лимит ``rb:<idx>:10|5|3|x|c``,
-# снятие из списка ``rb:id:<id>:c``.
+# список надзора ``rb:w:<page>``, карточка ``rb:id:<id>``,
+# лимит записи ``rb:id:<id>:10|5|3|x|c``.
 RED_BIN_LIST_TEXT = "📋 Список"
 RED_BIN_PRESETS: tuple[int, ...] = (10, 5, 3)
 # shortcut: 8 кнопок на страницу; поднять, если листать длинный бренд надоело.
 RED_BIN_PAGE_SIZE: int = 8
 _RED_BIN_PICK_RE = re.compile(r"^rb:(\d+)$")
 _RED_BIN_LIMIT_RE = re.compile(r"^rb:(\d+):(10|5|3|x|c)$")
-_RED_BIN_CLEAR_RE = re.compile(r"^rb:id:(\d+):c$")
+_RED_BIN_WATCH_PAGE_RE = re.compile(r"^rb:w:(\d+)$")
+_RED_BIN_WATCH_LIMIT_RE = re.compile(r"^rb:id:(\d+):(10|5|3|x|c)$")
+_RED_BIN_WATCH_OPEN_RE = re.compile(r"^rb:id:(\d+)$")
 _RED_BIN_PAGE_RE = re.compile(r"^rb:([gblp])p:(\d+)$")
 _RED_BIN_LEVEL_RE = re.compile(r"^rb:([gbl]):(\d+)$")
 
@@ -176,7 +179,9 @@ def parse_red_bin_callback(
     ``rb:up`` — на уровень выше.
     ``rb:<idx>`` — открыть лимит товара.
     ``rb:<idx>:10|5|3|x|c`` — пресет, свой ввод или снять.
-    ``rb:id:<id>:c`` — снять запись из списка надзора.
+    ``rb:w:<page>`` — страница списка надзора.
+    ``rb:id:<id>`` — карточка записи надзора.
+    ``rb:id:<id>:10|5|3|x|c`` — лимит или снятие этой записи.
     ``rb:out:chat`` / ``rb:out:file`` — выгрузка всех лимитов.
 
     :param callback_data: Значение из ``CallbackQuery``.
@@ -184,7 +189,8 @@ def parse_red_bin_callback(
     :returns: ``("group"|"brand"|"line", idx)``, ``("page", "g"|"b"|"l"|"p", page)``,
               ``("up",)``, ``("export", "chat"|"file")``, ``("pick", idx)``,
               ``("limit", idx, int|"custom"|"clear")``,
-              ``("clear_id", id)`` или ``None``.
+              ``("watch_page", page)``, ``("watch_open", id)``,
+              ``("watch_limit", id, int|"custom"|"clear")`` или ``None``.
     :rtype: Optional[tuple]
     :side effects: Нет.
     """
@@ -197,9 +203,22 @@ def parse_red_bin_callback(
         return ("export", "chat")
     if data == "rb:out:file":
         return ("export", "file")
-    cleared = _RED_BIN_CLEAR_RE.match(data)
-    if cleared:
-        return ("clear_id", cleared.group(1))
+    watch_limit = _RED_BIN_WATCH_LIMIT_RE.match(data)
+    if watch_limit:
+        raw = watch_limit.group(2)
+        if raw == "x":
+            watch_value: Union[int, str] = "custom"
+        elif raw == "c":
+            watch_value = "clear"
+        else:
+            watch_value = int(raw)
+        return ("watch_limit", watch_limit.group(1), watch_value)
+    watch_open = _RED_BIN_WATCH_OPEN_RE.match(data)
+    if watch_open:
+        return ("watch_open", watch_open.group(1))
+    watch_page = _RED_BIN_WATCH_PAGE_RE.match(data)
+    if watch_page:
+        return ("watch_page", int(watch_page.group(1)))
     limited = _RED_BIN_LIMIT_RE.match(data)
     if limited:
         raw = limited.group(2)
@@ -510,20 +529,62 @@ def red_bin_browse_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def red_bin_export_keyboard() -> InlineKeyboardMarkup:
+def red_bin_watch_keyboard(rows: list[dict], page: int) -> InlineKeyboardMarkup:
     """
-    Куда вывести все позиции Red Bin с лимитом: сообщением или xlsx.
+    Страница надзора: кнопка на каждую запись и выгрузка в xlsx.
 
-    :returns: Две inline-кнопки.
+    У пропавших из снимка к подписи добавляется «· нет». Callback несёт id.
+
+    :param rows: Строки :func:`services.red_bin.red_bin_report_rows`, уже отсортированные.
+    :type rows: list[dict]
+    :param page: Страница с нуля.
+    :type page: int
+    :returns: Inline-клавиатура.
     :rtype: InlineKeyboardMarkup
-    :side effects: Нет.
     """
+    size = RED_BIN_PAGE_SIZE
+    total = len(rows)
+    pages = max(1, (total + size - 1) // size) if total else 1
+    page = min(max(page, 0), pages - 1)
+    start = page * size
+    buttons: list[list[InlineKeyboardButton]] = []
+    for row in rows[start : start + size]:
+        label = str(row.get("name") or "—")
+        if row.get("qty") is None:
+            label = f"{label} · нет"
+        if len(label) > 60:
+            label = label[:59] + "…"
+        buttons.append([InlineKeyboardButton(label, callback_data=f"rb:id:{row['id']}")])
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("«", callback_data=f"rb:w:{page - 1}"))
+    if start + size < total:
+        nav.append(InlineKeyboardButton("»", callback_data=f"rb:w:{page + 1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("Скачать файл", callback_data="rb:out:file")])
+    return InlineKeyboardMarkup(buttons)
+
+
+def red_bin_watch_limit_keyboard(item_id: str) -> InlineKeyboardMarkup:
+    """
+    Пресеты, свой лимит и снятие для записи реестра, не для строки каталога.
+
+    :param item_id: Id из ``red_bin.json``.
+    :type item_id: str
+    :returns: Inline-клавиатура.
+    :rtype: InlineKeyboardMarkup
+    """
+    presets = [
+        InlineKeyboardButton(str(preset), callback_data=f"rb:id:{item_id}:{preset}")
+        for preset in RED_BIN_PRESETS
+    ]
     return InlineKeyboardMarkup(
         [
-            [
-                InlineKeyboardButton("В чат", callback_data="rb:out:chat"),
-                InlineKeyboardButton("Скачать файл", callback_data="rb:out:file"),
-            ]
+            presets,
+            [InlineKeyboardButton("✏️ Свой лимит", callback_data=f"rb:id:{item_id}:x")],
+            [InlineKeyboardButton("🗑 Снять", callback_data=f"rb:id:{item_id}:c")],
+            [InlineKeyboardButton("↩️ Назад", callback_data="rb:up")],
         ]
     )
 

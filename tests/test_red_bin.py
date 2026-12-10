@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import config
-from bot.keyboards import parse_red_bin_callback
+from bot.keyboards import parse_red_bin_callback, red_bin_watch_keyboard
 from services.red_bin import (
     advance_rank,
     apply_red_bin,
@@ -77,6 +77,21 @@ def test_browse_tree_and_callbacks() -> None:
     assert parse_red_bin_callback("rb:up") == ("up",)
     assert parse_red_bin_callback("rb:4") == ("pick", 4)
     assert parse_red_bin_callback("rb:4:5") == ("limit", 4, 5)
+    assert parse_red_bin_callback("rb:w:1") == ("watch_page", 1)
+    assert parse_red_bin_callback("rb:id:7") == ("watch_open", "7")
+    assert parse_red_bin_callback("rb:id:7:5") == ("watch_limit", "7", 5)
+    assert parse_red_bin_callback("rb:id:7:x") == ("watch_limit", "7", "custom")
+    assert parse_red_bin_callback("rb:id:7:c") == ("watch_limit", "7", "clear")
+    buttons = [
+        button
+        for row in red_bin_watch_keyboard(
+            [{"id": "2", "name": "Б", "qty": None}, {"id": "1", "name": "А", "qty": 15}],
+            0,
+        ).inline_keyboard
+        for button in row
+    ]
+    assert any(button.text == "Б · нет" and button.callback_data == "rb:id:2" for button in buttons)
+    assert any(button.callback_data == "rb:out:file" for button in buttons)
 
 
 def test_red_bin_report_lists_every_limit() -> None:
@@ -89,6 +104,8 @@ def test_red_bin_report_lists_every_limit() -> None:
         {"a": {"quantity": 15}},
     )
     assert [row["name"] for row in rows] == ["А", "Б"]
+    assert rows[0]["id"] == "1"
+    assert rows[1]["id"] == "2"
     assert rows[0]["qty"] == 15
     assert rows[1]["qty"] is None
     text = format_red_bin_report_html(rows)
