@@ -2214,13 +2214,26 @@ async def handle_red_bin_messages(
         return
     if not _check_auth(update.effective_chat.id):
         return
-    if get_filter_mode(context) != FilterMode.RED_BIN:
-        return
 
     raw_text = msg.text.strip()
     text = normalize_reply_button_text(raw_text)
     list_n = normalize_reply_button_text(RED_BIN_LIST_TEXT)
     menu_n = normalize_reply_button_text(LIMIT_REPLY_MENU_TEXT)
+
+    if get_filter_mode(context) != FilterMode.RED_BIN:
+        if text in (list_n, menu_n):
+            reset_session_to_global(context)
+            await msg.reply_text(
+                "Сессия сбросилась после перезапуска бота. Откройте меню заново.",
+                reply_markup=start_keyboard(),
+            )
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text="Выберите действие:",
+                reply_markup=main_keyboard(),
+            )
+            raise ApplicationHandlerStop
+        return
 
     if text == menu_n:
         reset_session_to_global(context)
